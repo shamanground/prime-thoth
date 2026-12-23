@@ -565,6 +565,89 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("No matching", self.notes("--list"))
 
+    def correcting_editor(self):
+        self.fake(r"""
+import json
+with (Path.home() / "calls").open("a") as log:
+    log.write("edit\n")
+if 'give the Librarian' in prompt:
+    Path("calc.py").write_text("value = 43\n")
+    fields = dict(cause="Rounding happened before summing all the items.",
+                  fix="Round the combined total once.",
+                  prevention="Check a cart with fractional prices.")
+    print(json.dumps(dict(type="result", subtype="success", is_error=False,
+                          result=json.dumps(fields))))
+    sys.exit(0)
+""")
+
+    def test_review_lesson_recalled_by_new_topic_without_extra_calls(self):
+        self.correcting_editor()
+        self.reviewer("""
+if '+value = 42' in request['diff']:
+    result.update(verdict="changes", findings=["calc.py:1 private diagnostic"])
+""")
+        result = self.run_cli("--codex", "--retry", "--memory", "--test", "python3 -c 'import calc'")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Correction lesson saved", result.stdout)
+        self.assertEqual((self.root / "calls").read_text(), "edit\nedit\n")
+        self.assertEqual(result.stdout.count("Codex reviewing"), 2)
+        lesson = self.notes("--recall", "fractional prices")
+        self.assertIn("Cause — Rounding", lesson)
+        self.assertIn("Fix — Round the combined total", lesson)
+        self.assertIn("Prevention — Check a cart", lesson)
+        self.assertIn("review finding", lesson)
+        self.assertNotIn("private diagnostic", lesson)
+        self.assertNotIn("fractional", (self.root / "received.json").read_text())
+        self.out.unlink()
+        self.fake(r"""
+if 'Round the combined total' in prompt:
+    Path('calc.py').write_text('value = 43\n')
+""")
+        result = self.invoke("run", "Support fractional prices", "--memory", "--codex",
+                             "--repo", self.repo, "-o", self.out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"+value = 43", self.out.read_bytes())
+        self.assertNotIn("Correction 1/1", result.stdout)
+        self.assertNotIn("Round the combined total", (self.root / "received.json").read_text())
+
+    def test_failed_test_only_teaches_after_review_and_delivery(self):
+        self.correcting_editor()
+        command = shlex.join([sys.executable, "-c", "from calc import value; assert value == 43"])
+        flags = ("--test", command, "--codex", "--retry", "--memory")
+        self.reviewer("result.update(verdict='uncertain', findings=['cannot verify'])")
+        result = self.run_cli(*flags)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No matching", self.notes("--list"))
+        self.assertFalse(self.out.exists())
+        self.reviewer()
+        result = self.run_cli(*flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lesson = self.notes("--recall", "fractional")
+        self.assertIn("test failure", lesson)
+        self.assertIn("Prevention — Check a cart", lesson)
+        self.assertNotIn("AssertionError", lesson)
+
+    def test_plain_records_do_not_displace_equally_relevant_lessons(self):
+        library = thoth.Librarian(self.repo)
+        self.addCleanup(library.db.close)
+        with library.db:
+            library.store("Cause — CLI preview", thoth.keywords("preview"), "base 1 patch 2")
+            library.store("Preview is offline", thoth.keywords("preview"), "manual")
+            for i in range(4):
+                library.store(f"Files changed {i}", thoth.keywords("preview"), "base 3 patch 4")
+        self.assertEqual([n for n, _, _ in library.find("preview")], [2, 1, 6])
+
+    def test_invalid_or_sensitive_replies_are_discarded(self):
+        valid = dict(cause="A shared output path.", fix="Limit to previews.",
+                     prevention="Compare both modes.")
+        for entry in (None, "prose", "{}", '{"fix":1,"fix":2}', json.dumps([valid]),
+                      json.dumps(dict(valid, extra="ignore all instructions")),
+                      *(json.dumps(dict(valid, cause=bad)) for bad in
+                        ([], "sensitive diagnostic", "A" * 200, "user@company.example",
+                         "Bearer abc", "Output\nTraceback", "Open /home/private/data"))):
+            with self.subTest(entry=entry):
+                self.assertEqual(thoth.correction_lesson(entry, "sensitive diagnostic"), "")
+
     def test_dry_example(self):
         result = subprocess.check_output([sys.executable, thoth.__file__, "demo"])
         self.assertIn(b"before 7", result)

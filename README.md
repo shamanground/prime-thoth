@@ -126,7 +126,9 @@ Use `--repo PATH` to select another project. Use the ID from `--list` to remove 
 
 - Add `--memory` to `run` or an executing `graph` to share up to three matching notes per task with Claude. Thoth ranks notes by shared keywords and shows the selected IDs. The Codex request stays independent. Without this flag, runs skip the Librarian.
 - With `--memory --test "COMMAND" --codex`, Thoth also indexes successful tasks **after** the complete patch is saved. Each record points to changed files, the starting commit and delivered patch, and notes whether a test or review needed correction. These are clues for future work. They do not establish that a patch was applied or merged.
-- Automatic records use hashed search words and omit raw prompts, diffs and logs. File names and manual notes are stored locally in plain text. Keep secrets out of notes. Matching uses words, not model training. No external memory service or extra model call is required.
+- Add `--retry` alongside `--memory`, `--test` and `--codex` to learn from a correction. In the same retry, Claude can return a brief cause, fix and regression check. Thoth indexes these words too. If the reply is missing, malformed or flagged by the text filter, Thoth keeps only the usual task record. A failed review or an undelivered graph files nothing.
+- The editor's summary is a suggestion. Codex reviews the patch independently and never receives the summary from Thoth. Recall favors advice over plain file records when keyword counts tie. Review notes with `librarian --list` and remove stale ones with `--forget`.
+- The search index uses hashed words. The local database stores file names, manual notes and generated summaries in plain text. Thoth skips raw transcripts and checks for common sensitive patterns, but summaries can still reveal private details. Only enable memory on projects where you can share those hints with Claude. No separate model call or external memory service is required.
 
 ## Test Thoth
 
