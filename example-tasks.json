@@ -1,0 +1,13 @@
+{
+  "tasks": [
+    {
+      "id": "plan-size",
+      "objective": "In thoth.py, print the task count at the start of every valid graph preview. Keep the existing ordered task list and execution behavior. Add a CLI regression test for a two-task preview."
+    },
+    {
+      "id": "guide",
+      "depends_on": ["plan-size"],
+      "objective": "Update the task graph section in README.md to show the new count line for a two-task graph. Match the actual CLI output."
+    }
+  ]
+}
