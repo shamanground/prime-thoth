@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -264,6 +265,8 @@ Path('score.py').write_text("raise RuntimeError('should never run')")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Codex approved", result.stdout)
         self.assertIn("after 13", result.stdout)
+        self.assertIn("PASS · Claude Code · before 7 · after 13 · Codex approved",
+                      result.stdout.splitlines()[-1])
 
         self.reviewer("result.update(verdict='changes', findings=['score.py:2 off by one'])")
         result = self.invoke("demo", "--claude", "--codex")
@@ -271,10 +274,128 @@ Path('score.py').write_text("raise RuntimeError('should never run')")
         self.assertIn("score.py:2 off by one", result.stderr)
         self.assertNotIn("PASS", result.stdout)
 
+    def test_demo_rehearses_one_real_test_failure(self):
+        self.fake(r"""
+assert "Expected 13, got 14" in prompt
+Path("calc.py").unlink()
+p = Path("score.py")
+p.write_text(p.read_text().replace("points + bonus + 1", "points + bonus"))
+""")
+        result = self.invoke("demo", "--claude", "--retry", "--codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Expected 13, got 14", result.stdout)
+        self.assertEqual(result.stdout.splitlines()[-1],
+                         "PASS · Claude Code · before 7 · after 13 · 1 correction · Codex approved")
+        reviewed = json.loads((self.root / "received.json").read_text())
+        self.assertNotIn("bonus + 1", reviewed["diff"])
+        self.assertNotIn("got 14", reviewed["objective"])
+
+    def test_failure_corrected_then_reviewed(self):
+        (self.repo / ".gitignore").write_text("ignored\n")
+        (self.repo / "test_calc.py").write_text(
+            "import unittest, calc\n"
+            "class TestCalc(unittest.TestCase):\n"
+            "    def test_total(self): self.assertEqual(calc.value, 43, 'expected 43')\n")
+        self.commit()
+        self.fake(r"""
+if 'expected 43' in prompt:
+    assert not Path('__pycache__').exists() and not Path('ignored').exists()
+    assert Path('from_first_edit').read_text() == 'kept'
+    Path('calc.py').write_text('value = 43\n')
+else:
+    Path("ignored").write_text("never part of patch")
+    Path("from_first_edit").write_text("kept")
+""")
+        self.reviewer("assert '+value = 43' in request['diff'] and 'expected 43' not in request['objective']")
+        result = self.run_cli("--test", "python3 -m unittest -q", "--retry", "--codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("Running test command"), 2)
+        self.assertEqual(result.stdout.count("Codex reviewing"), 1)
+        self.assertNotIn(b"__pycache__", self.out.read_bytes())
+        self.assertNotIn(b"ignored", self.out.read_bytes())
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        self.git("apply", "--check", str(self.out))
+
+    def test_review_changes_require_new_tests_and_review(self):
+        self.fake(r"""
+if 'calc.py:1 use 43' in prompt:
+    Path('calc.py').write_text('value = 43\n')
+""")
+        self.reviewer("""
+if '+value = 42' in request['diff']:
+    result.update(verdict='changes', findings=['calc.py:1 use 43'])
+""")
+        command = shlex.join([sys.executable, "-c",
+                              "from calc import value; assert value in (42, 43)"])
+        result = self.run_cli("--test", command, "--codex", "--retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("Running test command"), 2)
+        self.assertEqual(result.stdout.count("Codex reviewing"), 2)
+        request = json.loads((self.root / "received.json").read_text())
+        self.assertEqual(request["diff"].encode(), self.out.read_bytes())
+        self.assertIn("+value = 43", request["diff"])
+        self.assertNotIn("calc.py:1 use 43", request["objective"])
+
+    def test_check_runs_on_clean_copy_and_leaves_patch_intact(self):
+        cmd = shlex.join([sys.executable, "-c", """
+import os
+from pathlib import Path
+assert 'THOTH_PRIVATE' not in os.environ and not Path('.git').exists()
+assert not Path('ignored').exists() and not Path('untracked').exists()
+assert Path('calc.py').read_text().strip() == 'value = 42'
+Path('calc.py').write_text('unexpected')
+Path('artifact').touch()
+"""])
+        (self.repo / ".gitignore").write_text("ignored\n")
+        self.commit()
+        (self.repo / "untracked").touch()
+        self.fake("Path('ignored').touch()")
+        with patch.dict(os.environ, THOTH_PRIVATE="secret"):
+            result = self.run_cli("--test", cmd, "--codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"+value = 42", self.out.read_bytes())
+        self.assertNotIn(b"artifact", self.out.read_bytes())
+        self.assertNotIn(b"unexpected", self.out.read_bytes())
+        self.assertEqual((self.repo / "calc.py").read_text(), "value = 41\n")
+
+    def test_no_retry_by_default_and_one_maximum(self):
+        self.fake(r"""
+if 'still failing' in prompt:
+    Path('calc.py').write_text('value = 99\n')
+""")
+        command = shlex.join([sys.executable, "-c", "raise SystemExit('still failing')"])
+        for flags, calls in [((), 1), (("--retry",), 2)]:
+            result = self.run_cli("--test", command, "--codex", *flags)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.count("Running test command"), calls)
+            self.assertNotIn("Codex reviewing", result.stdout)
+            self.assertFalse(self.out.exists())
+            self.assertFalse(list(self.root.glob("thoth-*")))
+
+    def test_retry_stops_on_unchanged_patch_or_uncertain_review(self):
+        for verdict, corrections in [("changes", 1), ("uncertain", 0)]:
+            self.reviewer(f"result.update(verdict={verdict!r}, findings=['need more'])")
+            result = self.run_cli("--codex", "--retry")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.count("Correction 1/1"), corrections)
+            self.assertEqual(result.stdout.count("Codex reviewing"), 1)
+            self.assertFalse(self.out.exists())
+
+    def test_bad_commands_and_timeouts_stop_without_retry(self):
+        for command in (" ", "'", "missing-thoth-executable",
+                        shlex.join([sys.executable, "-c", "import time; time.sleep(5)"])):
+            result = self.run_cli("--test", command, "--retry", "--timeout", "1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("Correction 1/1", result.stdout)
+            self.assertFalse(self.out.exists())
+            self.assertFalse(list(self.root.glob("thoth-*")))
+        self.assertNotEqual(self.run_cli("--retry").returncode, 0)
+
     def test_dry_example(self):
         result = subprocess.check_output([sys.executable, thoth.__file__, "demo"])
         self.assertIn(b"before 7", result)
         self.assertIn(b"after 13", result)
+        self.assertIn(b"Codex off", result)
 
 
 if __name__ == "__main__":

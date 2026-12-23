@@ -1,6 +1,6 @@
 # Prime Thoth
 
-Turn one coding objective into a Git patch you can review. Thoth gives Claude Code a temporary copy of your last commit, collects the edits, and checks that the patch applies to that commit. Add `--codex` to require an independent review before Thoth saves the patch. Your working files, index and branches stay where you left them.
+Turn one coding objective into a Git patch you can review. Thoth gives Claude Code a temporary copy of your last commit, collects the edits, and checks that the patch applies to that commit. You can request tests, independent Codex review and one correction. Thoth saves the patch only after the requested checks pass.
 
 ## Try it offline
 
@@ -13,7 +13,7 @@ python3 thoth.py demo
 A disposable scoring app subtracts a bonus instead of adding it. A fixed edit goes through the same Git patch pipeline as a live task. The demo applies it to the example and checks the result. It needs no account, network or Python packages.
 
 ```text
-PASS · 10 points + 3 bonus · before 7 · after 13
+PASS · fixed edit · before 7 · after 13 · Codex off
 ```
 
 ## Try Claude Code
@@ -41,7 +41,20 @@ Thoth checks `codex login status` before starting Claude. To test just the revie
 
 After discarding the editing workspace, Thoth starts a fresh, read-only Codex session in a separate directory. It sends the objective, base commit ID, UTF-8 diff and its SHA-256 digest. The diff can include private code. Share it only with an account you trust.
 
-The reviewer sees the patch without the full project. Thoth requires approval with the matching digest and no findings. A request for changes, missing context, invalid response, binary patch or timeout stops the run without saving a patch. Check any findings in the terminal.
+The reviewer sees the patch without the full project. Thoth requires approval with the matching digest and no findings. Missing context, an invalid response, a binary patch or a timeout stops the run without saving a patch.
+
+## Watch one correction
+
+```sh
+python3 thoth.py demo --retry
+python3 thoth.py demo --retry --claude --codex
+```
+
+The first command runs offline. The second uses one live edit and one review. Both start with a deliberately faulty edit that scores 14. Thoth catches the error and asks the editor to fix it. The scoring test must pass before Codex sees the corrected patch. A successful live run ends with
+
+```text
+PASS · Claude Code · before 7 · after 13 · 1 correction · Codex approved
+```
 
 ## Work on a project
 
@@ -51,7 +64,7 @@ python3 thoth.py run "Fix the empty-cart total and add a regression test" \
 ```
 
 - Point `--repo` at the root of a local Git project with a commit. It defaults to the current directory. Staged, unstaged and untracked changes stay local and are excluded from the snapshot.
-- Claude gets file tools for reading, searching and editing, with up to 20 turns. Each model call defaults to 600 seconds. Use `--timeout` to change the limit.
+- Claude gets file tools for reading, searching and editing, with up to 20 turns per call. Each model call and test command defaults to 600 seconds. Use `--timeout` to change the limit.
 - The output must be a new file. Omit `--output` for a unique temporary patch. The patch may contain private code. Keep it outside the project and delete it when done.
 - Thoth stops on worker failure, reported permission denials, an empty diff, symlinks or submodules. New files ignored by Git are excluded.
 
@@ -63,7 +76,20 @@ git -C ../shop apply --check "$(pwd)/../cart.patch"
 git -C ../shop apply "$(pwd)/../cart.patch"
 ```
 
-Thoth prints commands with the actual paths after each successful run. It never runs the target project's code, commits changes to it or pushes to a remote.
+Thoth prints the actual paths after each successful run. It never commits changes to the target project or pushes to a remote.
+
+### Optional project tests and correction
+
+By default Thoth runs no project code. **Only use `--test` in a trusted, disposable environment.** It runs generated code with your user permissions before review. The temporary directory and reduced environment do not prevent access to your files or network.
+
+```sh
+python3 thoth.py run "Fix the empty-cart total and add a regression test" \
+  --repo ../shop --test "python3 -m unittest -q" --codex --retry
+```
+
+- Thoth runs your command directly, without a shell, on a fresh copy rebuilt from the patch. Dependencies must already be available. A zero exit status passes the check. Files created during tests stay out of the patch.
+- By default a failed test or requested change stops delivery. With `--retry`, Thoth can send Claude the last 2,048 bytes of failing test output or Codex findings for **one** correction. Keep secrets out of diagnostics. A retry can consume an extra edit and review.
+- Thoth repeats the requested checks from the start on the revised patch. An unchanged patch, another failure, a timeout or an inconclusive review ends the run without delivery.
 
 ## Test Thoth
 
