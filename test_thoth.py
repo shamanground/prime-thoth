@@ -413,6 +413,69 @@ if 'still failing' in prompt:
             self.assertFalse(list(self.root.glob("thoth-*")))
         self.assertNotEqual(self.run_cli("--retry").returncode, 0)
 
+    def graph(self, tasks, *args):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"tasks": tasks}))
+        return self.invoke("graph", plan, "--repo", self.repo, "-o", self.out, *args)
+
+    def test_preview_and_invalid_graphs_never_start_models(self):
+        a = dict(id="a", objective="first")
+        b = dict(id="b", objective="second", depends_on=["a"])
+        self.fake("Path.home().joinpath('started').touch()")
+        result = self.graph([b, a])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(result.stdout.index("a [ready]"), result.stdout.index("b [a]"))
+        self.assertIn("Preview only", result.stdout)
+        for tasks in ([], [a, a], [b], [dict(a, depends_on=["b"]), b],
+                      [a, dict(b, depends_on="a")], [a, dict(b, objective="")],
+                      [dict(a, test="no task-supplied commands")], [dict(a, id="../bad")]):
+            result = self.graph(tasks, "--execute")
+            self.assertNotEqual(result.returncode, 0, tasks)
+            self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((self.root / "started").exists())
+        self.assertFalse(self.out.exists())
+
+    def test_graph_fan_in_with_cumulative_tests_and_review(self):
+        self.fake(r"""
+goal = prompt.split('\n\n')[1].splitlines()[0]
+if goal == "join":
+    assert Path("left").exists() and Path("right").exists()
+Path(goal).touch()
+""")
+        tasks = [dict(id="c", objective="join", depends_on=["a", "b"]),
+                 dict(id="b", objective="right"), dict(id="a", objective="left")]
+        result = self.graph(tasks, "--execute", "--codex", "--test", "python3 -c 'import calc'")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("Running test command"), 3)
+        self.assertEqual(result.stdout.count("Codex reviewing"), 3)
+        request = json.loads((self.root / "received.json").read_text())
+        self.assertEqual(request["diff"].encode(), self.out.read_bytes())
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        self.git("apply", str(self.out))
+        for filename in ("left", "right", "join"):
+            self.assertIn(filename, request["objective"])
+            self.assertTrue((self.repo / filename).exists())
+
+    def test_failed_graph_never_publishes_partial_work(self):
+        tasks = [dict(id="a", objective="start"), dict(id="b", objective="continue", depends_on=["a"]),
+                 dict(id="c", objective="end", depends_on=["b"])]
+        self.fake("Path('second').touch() if 'continue' in prompt else None")
+        self.reviewer("if 'second' in request['diff']: result.update(verdict='uncertain')")
+        result = self.graph(tasks, "--execute", "--codex", "--retry")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Task b failed", result.stderr)
+        self.assertNotIn("Running c", result.stdout)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        self.assertFalse(list(self.root.glob("thoth-*")))
+
+    def test_graph_rejects_no_op_step(self):
+        tasks = [dict(id="a", objective="first"), dict(id="b", objective="second", depends_on=["a"])]
+        result = self.graph(tasks, "--execute")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unchanged", result.stderr)
+        self.assertFalse(self.out.exists())
+
     def test_dry_example(self):
         result = subprocess.check_output([sys.executable, thoth.__file__, "demo"])
         self.assertIn(b"before 7", result)

@@ -91,6 +91,25 @@ python3 thoth.py run "Fix the empty-cart total and add a regression test" \
 - By default a failed test or requested change stops delivery. With `--retry`, Thoth can send Claude the last 2,048 bytes of failing test output or Codex findings for **one** correction. Keep secrets out of diagnostics. A retry can consume an extra edit and review.
 - Thoth repeats the requested checks from the start on the revised patch. An unchanged patch, another failure, a timeout or an inconclusive review ends the run without delivery.
 
+## Run a task graph
+
+Preview a plan without contacting either provider.
+
+```sh
+python3 thoth.py graph example-tasks.json
+```
+
+The example targets a separate scoring project with a committed `score.py`. Copy the plan and replace its tasks for your own project. Each task has a unique `id`, an `objective` and an optional list of prerequisite IDs in `depends_on`. Thoth rejects missing dependencies, cycles and unknown fields before calling a model. Set commands and permissions on the CLI only.
+
+```sh
+python3 thoth.py graph my-tasks.json --execute --repo ../shop \
+  --test "python3 -m unittest -q" --codex --retry --output ../shop.patch
+```
+
+Thoth runs one task at a time in dependency order. All tasks share one proposed change against the starting commit. Each task sees earlier edits, including independent work. When requested, tests run after each task and Codex reviews the cumulative patch against all objectives so far. Each task must change the patch. With `--retry`, each task gets at most one correction.
+
+One failure stops the graph and discards the draft. A successful graph delivers one patch. A new run starts over. Keep plans small since each task consumes model usage.
+
 ## Test Thoth
 
 ```sh

@@ -1,0 +1,13 @@
+{
+  "tasks": [
+    {
+      "id": "total",
+      "objective": "In score.py make total(points, bonus) return points + bonus."
+    },
+    {
+      "id": "regression",
+      "depends_on": ["total"],
+      "objective": "Add a unittest in test_score.py asserting that total(10, 3) returns 13."
+    }
+  ]
+}
