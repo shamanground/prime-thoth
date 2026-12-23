@@ -1,6 +1,6 @@
 # Prime Thoth
 
-Turn one coding objective into a Git patch you can review. Thoth gives Claude Code a temporary copy of your last commit, collects the edits, and checks that the patch applies to that commit. You can request tests, independent Codex review and one correction. Thoth saves the patch only after the requested checks pass.
+Turn one coding objective or a dependency graph into a Git patch. Thoth gives Claude Code a temporary copy of your last commit, collects the edits, and checks that the patch applies to that commit. You can request tests, independent Codex review, one correction per task and local project memory. Thoth saves the patch only after the requested checks pass.
 
 ## Try it offline
 
@@ -87,7 +87,8 @@ python3 thoth.py run "Fix the empty-cart total and add a regression test" \
   --repo ../shop --test "python3 -m unittest -q" --codex --retry
 ```
 
-- Thoth runs your command directly, without a shell, on a fresh copy rebuilt from the patch. Dependencies must already be available. A zero exit status passes the check. Files created during tests stay out of the patch.
+- Thoth checks the test executable before starting either provider. Use an executable on the absolute entries of `PATH`, an absolute path or a committed executable such as `./scripts/check`. This check covers the program itself. Modules, script arguments, interpreters and dependencies may still fail at runtime.
+- Thoth runs your command directly, without a shell, on a fresh copy rebuilt from the patch. A zero exit status passes the check. Files created during tests stay out of the patch.
 - By default a failed test or requested change stops delivery. With `--retry`, Thoth can send Claude the last 2,048 bytes of failing test output or Codex findings for **one** correction. Keep secrets out of diagnostics. A retry can consume an extra edit and review.
 - Thoth repeats the requested checks from the start on the revised patch. An unchanged patch, another failure, a timeout or an inconclusive review ends the run without delivery.
 
@@ -99,16 +100,33 @@ Preview a plan without contacting either provider.
 python3 thoth.py graph example-tasks.json
 ```
 
-The example targets a separate scoring project with a committed `score.py`. Copy the plan and replace its tasks for your own project. Each task has a unique `id`, an `objective` and an optional list of prerequisite IDs in `depends_on`. Thoth rejects missing dependencies, cycles and unknown fields before calling a model. Set commands and permissions on the CLI only.
+The example asks Thoth to improve its own graph preview and then document the result. Use a checkout of this version of Thoth as the target. Each task has a unique `id`, an `objective` and an optional list of prerequisite IDs in `depends_on`. Thoth rejects missing dependencies, cycles and unknown fields before calling a model. Supply test commands only on the CLI.
 
 ```sh
-python3 thoth.py graph my-tasks.json --execute --repo ../shop \
-  --test "python3 -m unittest -q" --codex --retry --output ../shop.patch
+python3 thoth.py graph example-tasks.json --execute --repo . \
+  --test "python3 -B -m unittest -q" --codex --retry --memory
 ```
 
 Thoth runs one task at a time in dependency order. All tasks share one proposed change against the starting commit. Each task sees earlier edits, including independent work. When requested, tests run after each task and Codex reviews the cumulative patch against all objectives so far. Each task must change the patch. With `--retry`, each task gets at most one correction.
 
 One failure stops the graph and discards the draft. A successful graph delivers one patch. A new run starts over. Keep plans small since each task consumes model usage.
+
+## Librarian
+
+Use a persistent checkout. The Librarian stores project notes in the target checkout's Git directory under `thoth/memory.sqlite3`. Git does not publish the database. New clones start empty. All four commands work offline.
+
+```sh
+python3 thoth.py librarian --remember "Graph previews must work without a model login."
+python3 thoth.py librarian --recall "graph preview"
+python3 thoth.py librarian --list
+python3 thoth.py librarian --forget 1
+```
+
+Use `--repo PATH` to select another project. Use the ID from `--list` to remove a note. Repeating the same lesson keeps one copy.
+
+- Add `--memory` to `run` or an executing `graph` to share up to three matching notes per task with Claude. Thoth ranks notes by shared keywords and shows the selected IDs. The Codex request stays independent. Without this flag, runs skip the Librarian.
+- With `--memory --test "COMMAND" --codex`, Thoth also indexes successful tasks **after** the complete patch is saved. Each record points to changed files, the starting commit and delivered patch, and notes whether a test or review needed correction. These are clues for future work. They do not establish that a patch was applied or merged.
+- Automatic records use hashed search words and omit raw prompts, diffs and logs. File names and manual notes are stored locally in plain text. Keep secrets out of notes. Matching uses words, not model training. No external memory service or extra model call is required.
 
 ## Test Thoth
 

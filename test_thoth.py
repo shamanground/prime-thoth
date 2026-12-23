@@ -476,6 +476,95 @@ Path(goal).touch()
         self.assertIn("unchanged", result.stderr)
         self.assertFalse(self.out.exists())
 
+    def notes(self, *args, repo=None):
+        result = self.invoke("librarian", "--repo", repo or self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_librarian_local_recall_dedup_and_forget(self):
+        other = self.root / "another"
+        other.mkdir()
+        thoth.git(other, "init", "-q")
+        for _ in range(2):
+            self.notes("--remember", "Cart totals round in cents")
+        self.assertEqual(self.notes("--list").count("Cart totals"), 1)
+        self.assertIn("Cart totals", self.notes("--recall", "CART"))
+        self.assertNotIn("Cart totals", self.notes("--list", repo=other))
+        self.assertNotIn("Cart totals", self.notes("--recall", "timezone"))
+        self.notes("--forget", "1")
+        self.assertNotIn("Cart totals", self.notes("--list"))
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+
+    def test_recall_is_bounded_opt_in_and_editor_only(self):
+        for i in range(5):
+            self.notes("--remember", f"Quotes lesson {i}")
+        self.notes("--remember", "Unrelated subject")
+        self.fake("Path.home().joinpath('prompt').write_text(prompt)")
+        result = self.run_cli("--codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Quotes lesson", (self.root / "prompt").read_text())
+        self.out.unlink()
+        result = self.run_cli("--codex", "--memory")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = (self.root / "prompt").read_text()
+        self.assertEqual(prompt.count("Quotes lesson"), 3)
+        self.assertNotIn("Unrelated", prompt)
+        self.assertNotIn("Quotes lesson", (self.root / "received.json").read_text())
+        self.assertNotIn("calc.py", self.notes("--list"))
+
+    def test_verified_corrections_inform_later_runs_without_raw_logs(self):
+        self.fake(r"""
+if 'first diagnostic' in prompt:
+    Path('calc.py').write_text('value = 43\n')
+""")
+        command = shlex.join([sys.executable, "-c",
+                              "from calc import value; assert value == 43, 'first diagnostic'"])
+        result = self.run_cli("--codex", "--test", command, "--memory", "--retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        receipt = self.notes("--recall", "quotes")
+        self.assertIn("calc.py", receipt)
+        self.assertIn("test failure", receipt)
+        self.assertIn(thoth.hashlib.sha256(self.out.read_bytes()).hexdigest()[:12], receipt)
+        self.assertNotIn("first diagnostic", receipt)
+        self.assertNotIn("touch BAD", receipt)
+        self.assertNotIn("value = 43", receipt)
+        self.out.unlink()
+        self.fake("assert 'calc.py' in prompt and 'test failure' in prompt")
+        result = self.run_cli("--memory")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Librarian recalled", result.stdout)
+
+    def test_graph_records_only_delivered_tasks_and_scopes_their_files(self):
+        self.notes("--remember", "Inventory uses integers")
+        tasks = [dict(id="a", objective="inventory"), dict(id="b", objective="shipping", depends_on=["a"])]
+        self.fake(r"""
+if 'shipping' in prompt:
+    assert 'Inventory uses integers' not in prompt
+    Path('shipping.py').touch()
+else:
+    assert 'Inventory uses integers' in prompt
+""")
+        flags = ["--execute", "--memory", "--codex", "--test", "python3 -c 'import calc'"]
+        self.reviewer("if 'shipping.py' in request['diff']: result.update(verdict='uncertain')")
+        result = self.graph(tasks, *flags)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Task b failed", result.stderr)
+        self.assertNotIn("calc.py", self.notes("--list"))
+        self.assertFalse(self.out.exists())
+        self.reviewer()
+        result = self.graph(tasks, *flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("calc.py", self.notes("--recall", "inventory"))
+        self.assertIn("shipping.py", self.notes("--recall", "shipping"))
+        self.assertNotIn("calc.py", self.notes("--recall", "shipping"))
+        self.assertNotIn("Inventory uses integers", (self.root / "received.json").read_text())
+
+    def test_unreviewed_edits_never_become_lessons(self):
+        result = self.run_cli("--memory", "--test", "python3 -c 'import calc'")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No matching", self.notes("--list"))
+
     def test_dry_example(self):
         result = subprocess.check_output([sys.executable, thoth.__file__, "demo"])
         self.assertIn(b"before 7", result)
