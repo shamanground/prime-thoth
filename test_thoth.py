@@ -381,6 +381,28 @@ if 'still failing' in prompt:
             self.assertEqual(result.stdout.count("Codex reviewing"), 1)
             self.assertFalse(self.out.exists())
 
+    def test_missing_test_program_stops_before_either_provider(self):
+        self.fake("Path.home().joinpath('started').touch()")
+        (self.root / "codex").write_text('#!/bin/sh\ntouch "$HOME/started"\nexit 1\n')
+        bad = self.root / "not executable"
+        bad.touch()
+        (self.repo / "local").touch(mode=0o700)
+        for command in ("missing-thoth-binary", shlex.quote(str(bad)), "./local", "./old.txt"):
+            result = self.run_cli("--test", command, "--codex")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Test executable", result.stderr)
+            self.assertFalse((self.root / "started").exists())
+            self.assertFalse(self.out.exists())
+
+    def test_committed_relative_test_executable(self):
+        script = self.repo / "check me"
+        script.write_text("#!/bin/sh\ngrep -q 42 calc.py\n")
+        script.chmod(0o755)
+        self.commit()
+        script.unlink()
+        result = self.run_cli("--test", "'./check me'")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_bad_commands_and_timeouts_stop_without_retry(self):
         for command in (" ", "'", "missing-thoth-executable",
                         shlex.join([sys.executable, "-c", "import time; time.sleep(5)"])):

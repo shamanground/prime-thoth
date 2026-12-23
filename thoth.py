@@ -54,12 +54,32 @@ def invoke(name, command, cwd, prompt, timeout):
     return output
 
 
+def test_path():
+    return os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+
+
+def preflight_test(repo, command):
+    """Resolve the runner before paying for edits. Never run it during this check."""
+    program = command[0]
+    if "/" in program and not os.path.isabs(program):
+        path = Path(program)
+        if ".." not in path.parts and path.name and not program.endswith("/"):
+            entry = git(repo, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", str(path))
+            if entry.startswith(b"100755 blob "):
+                return
+    else:
+        binary = shutil.which(program, path=test_path())
+        if binary:
+            command[0] = binary
+            return
+    raise TaskError(f"Test executable {program!r} missing or not executable. No model started.")
+
+
 def run_tests(work, command, timeout):
     """Run only the caller's opt-in command. A clean environment is not a sandbox."""
     print("Running test command...", flush=True)
     with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile() as log:
-        path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
-        env = dict(HOME=home, TMPDIR=home, PATH=path, LANG="C.UTF-8")
+        env = dict(HOME=home, TMPDIR=home, PATH=test_path(), LANG="C.UTF-8")
         code, _, _ = execute("Tests", command, work, timeout, env=env, log=log)
         if code < 0 or code in (126, 127):
             raise TaskError(f"Test command stopped with status {code}.")
@@ -345,6 +365,7 @@ def main():
             parser.error(f"Invalid --test command. {error}")
         if not test_command or not test_command[0]:
             parser.error("Give --test a command.")
+        preflight_test(args.repo.resolve(), test_command)
 
         def check(work):
             run_tests(work, test_command, args.timeout)
